@@ -1,0 +1,7 @@
+terraform {
+  backend "s3" {
+    bucket = "terraform-state-shafiul"
+    key    = "env/qa/terraform.tfstate"
+    region = "us-west-2"
+  }
+}
