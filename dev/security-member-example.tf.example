@@ -1,0 +1,222 @@
+# Security Member Configuration - EXAMPLE TEMPLATE
+# 
+# ⚠️ THIS FILE IS DISABLED BY DEFAULT (.example extension)
+# 
+# This is a template for integrating member accounts (dev, qa, prod) with 
+# AWS Landing Zone security services after you've deployed infrastructure.
+#
+# TO USE:
+# 1. Deploy your VPC and other infrastructure in the member account first
+# 2. Copy this file and remove the .example extension: 
+#    cp security-member-example.tf.example security-member.tf
+# 3. Update the vpc_id variable to reference your deployed VPC
+# 4. Set log_archive_bucket from landing zone outputs
+# 5. Run terraform apply
+#
+# WHAT IT DOES:
+# - Sends VPC Flow Logs to centralized S3 bucket (logging account)
+# - Configures AWS Config recorder to send to central bucket
+# - Sets up IAM roles for Config and Flow Logs
+#
+# Note: GuardDuty and Security Hub members are automatically
+# added when auto_enable is set in the organization configuration.
+
+# Required variables (add to your environment's variables.tf or set via tfvars)
+variable "environment" {
+  description = "Environment name (dev, qa, prod)"
+  type        = string
+}
+
+variable "log_archive_bucket" {
+  description = "S3 bucket for centralized logging from landing zone"
+  type        = string
+}
+
+variable "enable_vpc_flow_logs" {
+  description = "Enable VPC Flow Logs to centralized bucket"
+  type        = bool
+  default     = true
+}
+
+variable "vpc_id" {
+  description = "VPC ID for flow logs"
+  type        = string
+}
+
+# GuardDuty Member (if not auto-enabled)
+# Uncomment if you need explicit member configuration
+/*
+resource "aws_guardduty_detector" "member" {
+  enable = true
+
+  datasources {
+    s3_logs {
+      enable = true
+    }
+    kubernetes {
+      audit_logs {
+        enable = true
+      }
+    }
+    malware_protection {
+      scan_ec2_instance_with_findings {
+        ebs_volumes {
+          enable = true
+        }
+      }
+    }
+  }
+
+  tags = {
+    ManagedBy   = "Terraform"
+    Environment = var.environment
+  }
+}
+*/
+
+# AWS Config Recorder for member account
+resource "aws_config_configuration_recorder" "member" {
+  name     = "${var.environment}-config-recorder"
+  role_arn = aws_iam_role.config_member.arn
+
+  recording_group {
+    all_supported                 = true
+    include_global_resource_types = false # Only in one region
+  }
+}
+
+# AWS Config Delivery Channel
+resource "aws_config_delivery_channel" "member" {
+  name           = "${var.environment}-config-delivery"
+  s3_bucket_name = var.log_archive_bucket # From landing zone output
+
+  depends_on = [aws_config_configuration_recorder.member]
+}
+
+# Start Config Recorder
+resource "aws_config_configuration_recorder_status" "member" {
+  name       = aws_config_configuration_recorder.member.name
+  is_enabled = true
+
+  depends_on = [aws_config_delivery_channel.member]
+}
+
+# IAM Role for AWS Config
+resource "aws_iam_role" "config_member" {
+  name = "AWSConfigRole-${var.environment}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = "sts:AssumeRole"
+        Effect = "Allow"
+        Principal = {
+          Service = "config.amazonaws.com"
+        }
+      }
+    ]
+  })
+
+  tags = {
+    ManagedBy   = "Terraform"
+    Environment = var.environment
+  }
+}
+
+# Attach AWS managed policy
+resource "aws_iam_role_policy_attachment" "config_member" {
+  role       = aws_iam_role.config_member.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/ConfigRole"
+}
+
+# S3 permissions for Config
+resource "aws_iam_role_policy" "config_member_s3" {
+  name = "AWSConfigS3Policy"
+  role = aws_iam_role.config_member.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetBucketVersioning",
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = [
+          "arn:aws:s3:::${var.log_archive_bucket}",
+          "arn:aws:s3:::${var.log_archive_bucket}/*"
+        ]
+      }
+    ]
+  })
+}
+
+# VPC Flow Logs to centralized logging
+resource "aws_flow_log" "vpc" {
+  count = var.enable_vpc_flow_logs ? 1 : 0
+
+  iam_role_arn    = aws_iam_role.flow_logs[0].arn
+  log_destination = "arn:aws:s3:::${var.log_archive_bucket}/vpc-flow-logs/${var.environment}"
+  traffic_type    = "ALL"
+  vpc_id          = var.vpc_id
+
+  destination_options {
+    file_format        = "parquet"
+    per_hour_partition = true
+  }
+
+  tags = {
+    Name        = "${var.environment}-vpc-flow-logs"
+    ManagedBy   = "Terraform"
+    Environment = var.environment
+  }
+}
+
+# IAM Role for VPC Flow Logs
+resource "aws_iam_role" "flow_logs" {
+  count = var.enable_vpc_flow_logs ? 1 : 0
+
+  name = "VPCFlowLogsRole-${var.environment}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = "sts:AssumeRole"
+        Effect = "Allow"
+        Principal = {
+          Service = "vpc-flow-logs.amazonaws.com"
+        }
+      }
+    ]
+  })
+
+  tags = {
+    ManagedBy   = "Terraform"
+    Environment = var.environment
+  }
+}
+
+resource "aws_iam_role_policy" "flow_logs" {
+  count = var.enable_vpc_flow_logs ? 1 : 0
+
+  name = "VPCFlowLogsPolicy"
+  role = aws_iam_role.flow_logs[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = "arn:aws:s3:::${var.log_archive_bucket}/vpc-flow-logs/${var.environment}/*"
+      }
+    ]
+  })
+}
