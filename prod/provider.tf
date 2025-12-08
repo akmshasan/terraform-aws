@@ -15,6 +15,24 @@ terraform {
   }
 }
 
+# Fetch landing zone outputs to get account IDs
+data "terraform_remote_state" "landing_zone" {
+  backend = "s3"
+
+  config = {
+    bucket = "terraform-state-shafiul"
+    key    = "landing-zone/terraform.tfstate"
+    region = "us-west-2"
+  }
+}
+
+# Deploy resources in the management account (temporarily)
+# TODO: Activate prod member account and uncomment assume_role below for multi-account isolation
 provider "aws" {
   region = "us-west-2"
+
+  # Uncomment after activating prod account (861480959344):
+  # assume_role {
+  #   role_arn = "arn:aws:iam::${data.terraform_remote_state.landing_zone.outputs.member_accounts["prod"]}:role/OrganizationAccountAccessRole"
+  # }
 }

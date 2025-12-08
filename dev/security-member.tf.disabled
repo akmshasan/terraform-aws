@@ -1,0 +1,161 @@
+# Security Member Configuration for Dev Environment
+# Connects dev account to landing zone security services
+
+# Variables are declared in security-member-example.tf
+# Remove duplicate declarations - using variables from example file
+
+# AWS Config Recorder
+resource "aws_config_configuration_recorder" "dev" {
+  count = var.log_archive_bucket != "" ? 1 : 0
+
+  name     = "dev-config-recorder"
+  role_arn = aws_iam_role.config_dev[0].arn
+
+  recording_group {
+    all_supported                 = true
+    include_global_resource_types = false
+  }
+}
+
+# AWS Config Delivery Channel
+resource "aws_config_delivery_channel" "dev" {
+  count = var.log_archive_bucket != "" ? 1 : 0
+
+  name           = "dev-config-delivery"
+  s3_bucket_name = var.log_archive_bucket
+
+  depends_on = [aws_config_configuration_recorder.dev]
+}
+
+# Start Config Recorder
+resource "aws_config_configuration_recorder_status" "dev" {
+  count = var.log_archive_bucket != "" ? 1 : 0
+
+  name       = aws_config_configuration_recorder.dev[0].name
+  is_enabled = true
+
+  depends_on = [aws_config_delivery_channel.dev]
+}
+
+# IAM Role for AWS Config
+resource "aws_iam_role" "config_dev" {
+  count = var.log_archive_bucket != "" ? 1 : 0
+
+  name = "AWSConfigRole-dev"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = "sts:AssumeRole"
+        Effect = "Allow"
+        Principal = {
+          Service = "config.amazonaws.com"
+        }
+      }
+    ]
+  })
+
+  tags = {
+    ManagedBy   = "Terraform"
+    Environment = "dev"
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "config_dev" {
+  count = var.log_archive_bucket != "" ? 1 : 0
+
+  role       = aws_iam_role.config_dev[0].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/ConfigRole"
+}
+
+resource "aws_iam_role_policy" "config_dev_s3" {
+  count = var.log_archive_bucket != "" ? 1 : 0
+
+  name = "AWSConfigS3Policy"
+  role = aws_iam_role.config_dev[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetBucketVersioning",
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = [
+          "arn:aws:s3:::${var.log_archive_bucket}",
+          "arn:aws:s3:::${var.log_archive_bucket}/*"
+        ]
+      }
+    ]
+  })
+}
+
+# VPC Flow Logs
+resource "aws_flow_log" "dev_vpc" {
+  count = var.enable_vpc_flow_logs && var.log_archive_bucket != "" ? 1 : 0
+
+  iam_role_arn    = aws_iam_role.flow_logs_dev[0].arn
+  log_destination = "arn:aws:s3:::${var.log_archive_bucket}/vpc-flow-logs/dev"
+  traffic_type    = "ALL"
+  vpc_id          = module.vpc.vpc_id
+
+  destination_options {
+    file_format        = "parquet"
+    per_hour_partition = true
+  }
+
+  tags = {
+    Name        = "dev-vpc-flow-logs"
+    ManagedBy   = "Terraform"
+    Environment = "dev"
+  }
+}
+
+resource "aws_iam_role" "flow_logs_dev" {
+  count = var.enable_vpc_flow_logs && var.log_archive_bucket != "" ? 1 : 0
+
+  name = "VPCFlowLogsRole-dev"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = "sts:AssumeRole"
+        Effect = "Allow"
+        Principal = {
+          Service = "vpc-flow-logs.amazonaws.com"
+        }
+      }
+    ]
+  })
+
+  tags = {
+    ManagedBy   = "Terraform"
+    Environment = "dev"
+  }
+}
+
+resource "aws_iam_role_policy" "flow_logs_dev" {
+  count = var.enable_vpc_flow_logs && var.log_archive_bucket != "" ? 1 : 0
+
+  name = "VPCFlowLogsPolicy"
+  role = aws_iam_role.flow_logs_dev[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = "arn:aws:s3:::${var.log_archive_bucket}/vpc-flow-logs/dev/*"
+      }
+    ]
+  })
+}
