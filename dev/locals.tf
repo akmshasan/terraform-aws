@@ -19,9 +19,9 @@ locals {
   }
 }
 
-# VPC CIDR block
+# VPC CIDR block from variable
 locals {
-  cidr_block = "10.0.0.0/16"
+  cidr_block = var.cidr_block
 }
 
 # Subnet configurations
@@ -66,12 +66,20 @@ locals {
   }
 }
 
-# Convenience maps from subnet module outputs
+# Convenience maps from subnet module outputs (maps keyed by AZ)
 locals {
   public_subnets_by_az      = module.dev_subnets["public"].subnet_ids
   private_subnets_by_az     = module.dev_subnets["private"].subnet_ids
   rds_subnets_by_az         = module.dev_subnets["rds"].subnet_ids
   k8s_workers_subnets_by_az = module.dev_subnets["k8s-workers"].subnet_ids
+}
+
+# Convenience lists from subnet module outputs (for resources needing lists)
+locals {
+  public_subnet_ids      = values(module.dev_subnets["public"].subnet_ids)
+  private_subnet_ids     = values(module.dev_subnets["private"].subnet_ids)
+  rds_subnet_ids         = values(module.dev_subnets["rds"].subnet_ids)
+  k8s_workers_subnet_ids = values(module.dev_subnets["k8s-workers"].subnet_ids)
 }
 
 
